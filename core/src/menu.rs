@@ -141,6 +141,11 @@ pub struct Menu {
     status: Option<(String, i32, bool)>,
     focus: usize,
     scroll: usize,
+    /// Largest useful `scroll`, from the last time the settings were drawn.
+    scroll_max: usize,
+    /// The focus the list was last scrolled to; the list follows the focus
+    /// only when it changes, so the wheel and the arrows can move away from it.
+    shown_focus: usize,
     editing: Option<String>,
     snapshot: Option<Snapshot>,
     default_id: String,
@@ -222,6 +227,8 @@ impl Menu {
             status,
             focus: 0,
             scroll: 0,
+            scroll_max: 0,
+            shown_focus: usize::MAX,
             editing: None,
             snapshot: None,
             default_id,
@@ -845,7 +852,7 @@ impl Menu {
         let list_bottom = py + ph - self.px(58.0);
         let row_h = self.px(62.0);
         let max_rows = ((list_bottom - list_top) / row_h).max(1) as usize;
-        if self.focus >= SELECTORS {
+        if self.focus >= SELECTORS && self.focus != self.shown_focus {
             let row = self.focus - SELECTORS;
             if row < self.scroll {
                 self.scroll = row;
@@ -853,8 +860,10 @@ impl Menu {
                 self.scroll = row + 1 - max_rows;
             }
         }
+        self.shown_focus = self.focus;
         let n = self.items.len();
-        self.scroll = self.scroll.min(n.saturating_sub(max_rows));
+        self.scroll_max = n.saturating_sub(max_rows);
+        self.scroll = self.scroll.min(self.scroll_max);
         let end = (self.scroll + max_rows).min(n);
         let eff_default = self.effective_default();
         for i in self.scroll..end {
@@ -956,6 +965,7 @@ impl Menu {
         self.lang_open = false;
         self.focus = SELECTORS;
         self.scroll = 0;
+        self.shown_focus = usize::MAX;
         self.editing = None;
         self.countdown = None;
     }
@@ -1035,6 +1045,15 @@ impl Menu {
         }
     }
 
+    /// Scrolls the entry list of the settings by `rows` (down when positive).
+    /// Returns whether it moved.
+    fn scroll_by(&mut self, rows: i32) -> bool {
+        let to = (self.scroll as i64 + rows as i64).clamp(0, self.scroll_max as i64) as usize;
+        let moved = to != self.scroll;
+        self.scroll = to;
+        moved
+    }
+
     fn act(&mut self, a: Action) -> Option<Outcome> {
         match a {
             Action::Tile(k) => {
@@ -1075,8 +1094,14 @@ impl Menu {
                 }
                 self.editing = None;
             }
-            Action::ScrollUp => self.scroll = self.scroll.saturating_sub(1),
-            Action::ScrollDown => self.scroll += 1,
+            Action::ScrollUp => {
+                self.editing = None;
+                self.scroll_by(-1);
+            }
+            Action::ScrollDown => {
+                self.editing = None;
+                self.scroll_by(1);
+            }
             Action::ToggleReveal => {
                 self.reveal = !self.reveal;
                 self.sel = 0;
@@ -1240,6 +1265,21 @@ impl Menu {
         }
         self.hover = self.hit_at(x, y);
         None
+    }
+
+    /// The wheel turned by `rows` notches (positive: towards the user, the
+    /// list moves on to later rows) with the pointer at `x`, `y`. Returns true
+    /// when the scene must be redrawn.
+    pub fn wheel(&mut self, x: i32, y: i32, rows: i32) -> bool {
+        let cancelled = self.countdown.take().is_some();
+        if self.screen != Screen::Settings || self.lang_open || self.editing.is_some() || !self.scroll_by(rows) {
+            return cancelled;
+        }
+        // The rows moved under the pointer: lay them out again to find what
+        // it is over now.
+        self.draw();
+        self.hover = self.hit_at(x, y);
+        true
     }
 
     /// A key was pressed. The scene must be redrawn afterwards.

@@ -207,6 +207,11 @@ fn run_menu(menu: &mut Menu, screen: &mut Screen, input: &mut Input, per_ms: u64
                 redraw(menu, screen, input, &mut frame_cycles, &mut draw_cycles);
             }
             InputEvent::Up { .. } => {}
+            InputEvent::Wheel { x, y, rows } => {
+                if menu.wheel(x, y, rows) {
+                    redraw(menu, screen, input, &mut frame_cycles, &mut draw_cycles);
+                }
+            }
             InputEvent::Key(k) => {
                 if let Some(k) = map_key(k) {
                     if let Some(o) = menu.key(k) {

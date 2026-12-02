@@ -21,6 +21,8 @@ pub enum InputEvent {
     Down { x: i32, y: i32 },
     #[allow(dead_code)]
     Up { x: i32, y: i32 },
+    /// Wheel notches; positive scrolls down.
+    Wheel { x: i32, y: i32, rows: i32 },
     Tick,
 }
 
@@ -40,6 +42,10 @@ pub struct Input {
     moves: u32,
     /// A tick is owed: a pointer event was returned in its place.
     pending_tick: bool,
+    /// Wheel notches read together with a movement or a button, sent next.
+    pending_wheel: i32,
+    /// Wheel counts short of a whole notch.
+    wheel_rest: i32,
 }
 
 /// The console splitter publishes an aggregate pointer on the ConIn handle
@@ -158,6 +164,8 @@ impl Input {
             stats,
             moves: 0,
             pending_tick: false,
+            pending_wheel: 0,
+            wheel_rest: 0,
         }
     }
 
@@ -167,6 +175,9 @@ impl Input {
 
     /// Blocks until something happens.
     pub fn next(&mut self) -> InputEvent {
+        if let Some(e) = self.take_wheel() {
+            return e;
+        }
         if self.pending_tick {
             self.pending_tick = false;
             return InputEvent::Tick;
@@ -234,16 +245,21 @@ impl Input {
             let dy = st.relative_movement_y * self.speed / ry;
             let left: bool = st.left_button.into();
             self.moves += 1;
-            self.stats = format!("mouse#{} raw=({},{}) btn={} res={} n={}", pi, st.relative_movement_x, st.relative_movement_y, left as u8, rx, self.moves);
+            self.stats = format!("mouse#{} raw=({},{},{}) btn={} res={} n={}", pi, st.relative_movement_x, st.relative_movement_y, st.relative_movement_z, left as u8, rx, self.moves);
+            // The wheel counts upwards as positive (as USB HID does); a
+            // resolution of 0 or 1 means one count per notch.
+            self.wheel_rest -= st.relative_movement_z;
+            let rz = (mode.resolution_z as i32).max(1);
+            let rows = self.wheel_rest / rz;
+            self.wheel_rest -= rows * rz;
+            self.pending_wheel = (self.pending_wheel + rows).clamp(-50, 50);
+            let mut ev = self.button(left);
             if dx != 0 || dy != 0 {
                 self.x = (self.x + dx).clamp(0, self.w - 1);
                 self.y = (self.y + dy).clamp(0, self.h - 1);
-                if let Some(e) = self.button(left) {
-                    return Some(e);
-                }
-                return Some(InputEvent::Move { x: self.x, y: self.y });
+                ev = ev.or(Some(InputEvent::Move { x: self.x, y: self.y }));
             }
-            return self.button(left);
+            return ev.or_else(|| self.take_wheel());
         }
         let ai = pi - self.simple.len();
         let st = self.abs.get_mut(ai)?.read_state().ok()??;
@@ -262,6 +278,11 @@ impl Input {
             return Some(e);
         }
         moved.then_some(InputEvent::Move { x: self.x, y: self.y })
+    }
+
+    fn take_wheel(&mut self) -> Option<InputEvent> {
+        let rows = core::mem::take(&mut self.pending_wheel);
+        (rows != 0).then_some(InputEvent::Wheel { x: self.x, y: self.y, rows })
     }
 
     fn button(&mut self, left: bool) -> Option<InputEvent> {
